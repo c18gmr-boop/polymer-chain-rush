@@ -17,12 +17,14 @@
           <p class="hero__summary">
             Survive the reaction arena as a rogue initiator radical. Capture monomers,
             extend your polymer chain, outrun ghost rivals, and avoid oxygen quench events
-            before termination shuts down your run.
+            before termination shuts down your run. Short-lived termination species now
+            sweep in to hunt the nearest live radical.
           </p>
           <div class="hero__chips">
             <span>Top-down survival</span>
             <span>Chain-growth scoring</span>
             <span>AI rival radicals</span>
+            <span>Termination species hunts</span>
             <span>Polymerization facts</span>
           </div>
         </div>
@@ -31,7 +33,9 @@
           <button id="restartButton" class="button button--ghost" type="button">Restart Run</button>
           <p class="hero__controls">
             Move with <strong>WASD</strong> or <strong>arrow keys</strong>. Press
-            <strong>Space</strong> to start or restart.
+            <strong>Space</strong> to start or restart, and hold <strong>Shift</strong> for a
+            speed boost that burns down your polymer chain. Press <strong>P</strong> to pause
+            and <strong>Esc</strong> to end the run.
           </p>
         </div>
       </header>
@@ -107,7 +111,8 @@
               <h2 id="headlineValue">Standby for initiation</h2>
               <p id="subheadValue" class="stage__subhead">
                 Capture monomers to propagate your chain. Rival radicals and oxygen pockets become
-                more aggressive over time.
+                more aggressive over time, and temporary termination species will chase the nearest
+                live radical.
               </p>
             </div>
             <div class="legend">
@@ -115,6 +120,7 @@
               <span><i class="legend__dot legend__dot--rival"></i>Rivals</span>
               <span><i class="legend__dot legend__dot--pickup"></i>Monomers</span>
               <span><i class="legend__dot legend__dot--hazard"></i>Oxygen</span>
+              <span><i class="legend__dot legend__dot--terminator"></i>Termination species</span>
             </div>
           </div>
 

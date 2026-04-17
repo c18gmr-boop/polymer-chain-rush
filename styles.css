@@ -13,6 +13,7 @@
   --pink: #ff78d2;
   --danger: #ff826d;
   --oxygen: #ff615f;
+  --terminator: #ffb347;
   --canvas: #07101f;
   --shadow: rgba(0, 0, 0, 0.34);
   --radius-xl: 28px;
@@ -383,6 +384,11 @@ body {
 .legend__dot--hazard {
   background: var(--oxygen);
   box-shadow: 0 0 12px rgba(255, 97, 95, 0.75);
+}
+
+.legend__dot--terminator {
+  background: var(--terminator);
+  box-shadow: 0 0 12px rgba(255, 179, 71, 0.8);
 }
 
 .arena-shell {

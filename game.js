@@ -83,6 +83,10 @@ const CONFIG = {
   chainSpacing: 17,
   maxDt: 0.035,
   basePlayerSpeed: 188,
+  playerBoostMultiplier: 1.18,
+  playerBoostDrainRate: 3.4,
+  rivalBoostMultiplier: 1.15,
+  rivalBoostDrainRate: 2.2,
   baseRivalSpeed: 144,
   rivalAvoidanceSpeed: 126,
   rivalTargetStickiness: 22,
@@ -111,6 +115,16 @@ const CONFIG = {
   hazardMaxRadius: 48,
   hazardSpeedMin: 22,
   hazardSpeedMax: 56,
+  terminatorInterval: 11.5,
+  terminatorRadius: 11,
+  terminatorSpeed: 200,
+  terminatorTurnRate: 2.9,
+  terminatorKillChance: 0.05,
+  terminatorEscapeLossMinRatio: 0.25,
+  terminatorEscapeLossMaxRatio: 0.25,
+  terminatorLifetimeMin: 10,
+  terminatorLifetimeMax: 10,
+  rivalRespawnDelay: 15,
   rivalCount: 3,
   streakWindow: 2.35,
   streakBonusStep: 0.12,
@@ -120,12 +134,13 @@ const CONFIG = {
 };
 
 /**
- * @typedef {"standby" | "running" | "terminated"} RunState
+ * @typedef {"standby" | "running" | "paused" | "terminated"} RunState
  */
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const randomRange = (min, max) => min + Math.random() * (max - min);
+const normalizeAngle = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
 
 class GameSimulation {
   constructor(config, persistData = {}) {
@@ -138,7 +153,8 @@ class GameSimulation {
       move_up: false,
       move_down: false,
       move_left: false,
-      move_right: false
+      move_right: false,
+      move_boost: false
     };
     this.resetSession();
   }
@@ -149,6 +165,7 @@ class GameSimulation {
     this.time = 0;
     this.spawnTimer = 0;
     this.hazardTimer = 0;
+    this.terminatorTimer = 0;
     this.bannerTimer = 0;
     this.currentBanner = "Press Initiate Run to trigger initiation.";
     this.lastHeadline = "Standby for initiation";
@@ -157,6 +174,7 @@ class GameSimulation {
     this.eventLog = [];
     this.pickups = [];
     this.hazards = [];
+    this.terminators = [];
     this.rivals = [];
     this.player = null;
     this.milestoneMessage = "Initiation window ready";
@@ -208,6 +226,10 @@ class GameSimulation {
       chainLength: 1,
       streak: 0,
       lastPickupTime: -999,
+      boostDrainBuffer: 0,
+      spawnX: x,
+      spawnY: y,
+      respawnAt: null,
       velocity: { x: 0, y: 0 },
       trail: Array.from({ length: 12 }, () => ({ x, y })),
       segments: [{ x, y }],
@@ -237,6 +259,33 @@ class GameSimulation {
     this.startRun();
   }
 
+  togglePause() {
+    if (this.runState === "running") {
+      this.runState = "paused";
+      this.currentBanner = "Reaction paused";
+      this.lastHeadline = "Pause engaged";
+      this.milestoneMessage = "Press P to resume";
+    } else if (this.runState === "paused") {
+      this.runState = "running";
+      this.currentBanner = this.statusWarning();
+      this.lastHeadline = "Propagation phase active";
+      this.milestoneMessage = "Reaction resumed";
+    }
+  }
+
+  endRunEarly() {
+    if (this.runState !== "running" && this.runState !== "paused") {
+      return;
+    }
+
+    this.terminateRun({
+      cause: "manual",
+      sourceEntityId: "player",
+      summaryLabel: "Run ended",
+      details: "The reaction was stopped manually before a termination event."
+    });
+  }
+
   setInput(action, active) {
     if (Object.prototype.hasOwnProperty.call(this.input, action)) {
       this.input[action] = active;
@@ -256,8 +305,10 @@ class GameSimulation {
     this.updatePlayer(step);
     this.updateRivals(step);
     this.updateHazards(step);
+    this.updateTerminators(step);
     this.resolvePickups();
     this.resolveCollisions();
+    this.updateRivalRespawns();
     this.unlockFacts();
     this.ensureArenaDensity();
     this.updateBannerTimer(step);
@@ -285,8 +336,24 @@ class GameSimulation {
       velocityY = axisY * magnitude;
     }
 
-    this.player.velocity.x = velocityX * this.player.speed;
-    this.player.velocity.y = velocityY * this.player.speed;
+    const boosting = this.input.move_boost && magnitude > 0 && this.player.chainLength > 1;
+    const speedMultiplier = boosting ? this.config.playerBoostMultiplier : 1;
+    if (boosting) {
+      this.player.boostDrainBuffer += this.config.playerBoostDrainRate * dt;
+      const chainLoss = Math.floor(this.player.boostDrainBuffer);
+      if (chainLoss > 0) {
+        this.player.boostDrainBuffer -= chainLoss;
+        const burnedUnits = this.reduceActorChain(this.player, chainLoss);
+        if (burnedUnits > 0) {
+          this.milestoneMessage = `Boost burn -${burnedUnits}`;
+        }
+      }
+    } else {
+      this.player.boostDrainBuffer = 0;
+    }
+
+    this.player.velocity.x = velocityX * this.player.speed * speedMultiplier;
+    this.player.velocity.y = velocityY * this.player.speed * speedMultiplier;
     this.player.x += this.player.velocity.x * dt;
     this.player.y += this.player.velocity.y * dt;
     this.keepActorInBounds(this.player);
@@ -303,16 +370,46 @@ class GameSimulation {
       }
 
       const nearbyHazard = this.findThreateningHazard(rival);
+      const nearbyTerminator = this.findThreateningTerminator(rival);
       let target = null;
 
       if (nearbyHazard) {
+        rival.boostDrainBuffer = 0;
         rival.targetMode = "avoid";
         const dx = rival.x - nearbyHazard.x;
         const dy = rival.y - nearbyHazard.y;
         const mag = Math.max(1, Math.hypot(dx, dy));
         rival.velocity.x = (dx / mag) * this.config.rivalAvoidanceSpeed * speedBoost;
         rival.velocity.y = (dy / mag) * this.config.rivalAvoidanceSpeed * speedBoost;
+      } else if (nearbyTerminator) {
+        rival.targetMode = "evade";
+        const evadeTarget = this.createTerminatorEvadeTarget(rival, nearbyTerminator);
+        const flee = this.directionToward(rival, evadeTarget);
+        const separation = this.computeRivalSeparation(rival);
+        const steerX = flee.x + separation.x * this.config.rivalSeparationStrength * 0.8;
+        const steerY = flee.y + separation.y * this.config.rivalSeparationStrength * 0.8;
+        const mag = Math.max(1, Math.hypot(steerX, steerY));
+        const boosting = rival.chainLength > 1;
+        const rivalSpeed =
+          rival.speed *
+          speedBoost *
+          (boosting ? this.config.rivalBoostMultiplier : 1);
+
+        if (boosting) {
+          rival.boostDrainBuffer += this.config.rivalBoostDrainRate * dt;
+          const chainLoss = Math.floor(rival.boostDrainBuffer);
+          if (chainLoss > 0) {
+            rival.boostDrainBuffer -= chainLoss;
+            this.reduceActorChain(rival, chainLoss);
+          }
+        } else {
+          rival.boostDrainBuffer = 0;
+        }
+
+        rival.velocity.x = (steerX / mag) * rivalSpeed;
+        rival.velocity.y = (steerY / mag) * rivalSpeed;
       } else if (rival.scatterTimer > 0 && rival.scatterTarget) {
+        rival.boostDrainBuffer = 0;
         rival.targetMode = "scatter";
         rival.scatterTimer = Math.max(0, rival.scatterTimer - dt);
         const scatter = this.directionToward(rival, rival.scatterTarget);
@@ -327,6 +424,7 @@ class GameSimulation {
           rival.scatterTarget = null;
         }
       } else {
+        rival.boostDrainBuffer = 0;
         rival.targetMode = "seek";
         target = this.choosePickupTarget(rival, reservedPickupIds);
         if (target) {
@@ -455,6 +553,48 @@ class GameSimulation {
     });
   }
 
+  updateTerminators(dt) {
+    if (this.terminators.length === 0) {
+      this.terminatorTimer += dt;
+      if (this.terminatorTimer >= this.config.terminatorInterval) {
+        this.terminatorTimer = 0;
+        this.spawnTerminator();
+      }
+    }
+
+    this.terminators = this.terminators.filter((terminator) => {
+      terminator.age += dt;
+      if (terminator.age >= terminator.lifetime) {
+        this.pushEvent(
+          "Termination species decayed",
+          "The short-lived scavenger diffused away before it could trap a radical."
+        );
+        return false;
+      }
+
+      const target = this.closestLiveRadical(terminator);
+      if (!target) {
+        return false;
+      }
+
+      terminator.targetId = target.id;
+      const pursuit = this.directionToward(terminator, target);
+      const desiredHeading = Math.atan2(pursuit.y, pursuit.x);
+      const currentHeading = Number.isFinite(terminator.heading)
+        ? terminator.heading
+        : desiredHeading;
+      const headingDelta = normalizeAngle(desiredHeading - currentHeading);
+      const maxTurn = this.config.terminatorTurnRate * dt;
+      terminator.heading = currentHeading + clamp(headingDelta, -maxTurn, maxTurn);
+      terminator.velocity.x = Math.cos(terminator.heading) * terminator.speed;
+      terminator.velocity.y = Math.sin(terminator.heading) * terminator.speed;
+      terminator.x += terminator.velocity.x * dt;
+      terminator.y += terminator.velocity.y * dt;
+      this.keepActorInBounds(terminator);
+      return true;
+    });
+  }
+
   resolvePickups() {
     const removed = new Set();
     const allActors = [this.player, ...this.rivals.filter((rival) => rival.alive)];
@@ -529,6 +669,49 @@ class GameSimulation {
       }
     }
 
+    const consumedTerminators = new Set();
+    for (const terminator of this.terminators) {
+      const liveTargets = [this.player, ...this.rivals.filter((rival) => rival.alive)];
+      const caught = liveTargets.find(
+        (actor) => distance(actor, terminator) <= actor.radius + terminator.radius + 2
+      );
+
+      if (!caught) {
+        continue;
+      }
+
+      consumedTerminators.add(terminator.id);
+      if (caught.id === "player") {
+        if (Math.random() < this.config.terminatorKillChance) {
+          this.terminateRun({
+            cause: "terminator",
+            sourceEntityId: terminator.id,
+            summaryLabel: "Termination species capture",
+            details: "A short-lived termination species trapped your radical and shut down the chain instantly."
+          });
+          this.terminators = this.terminators.filter((entry) => !consumedTerminators.has(entry.id));
+          return;
+        }
+        this.resolveTerminatorEscape(terminator);
+        continue;
+      }
+
+      if (Math.random() < this.config.terminatorKillChance) {
+        this.markRivalTerminated(caught);
+        this.pushEvent(
+          "Rival trapped",
+          `${caught.name} was caught by the termination species and removed from the arena.`
+        );
+        continue;
+      }
+
+      this.resolveRivalTerminatorEscape(caught, terminator);
+    }
+
+    if (consumedTerminators.size > 0) {
+      this.terminators = this.terminators.filter((entry) => !consumedTerminators.has(entry.id));
+    }
+
     for (const rival of this.rivals) {
       if (!rival.alive) {
         continue;
@@ -584,14 +767,8 @@ class GameSimulation {
             rival.chainLength >= other.chainLength
               ? "Rival termination by combination"
               : "Rival termination by disproportionation";
-          rival.alive = false;
-          other.alive = false;
-          rival.targetMode = "quenched";
-          other.targetMode = "quenched";
-          rival.scatterTimer = 0;
-          other.scatterTimer = 0;
-          rival.aiTargetId = null;
-          other.aiTargetId = null;
+          this.markRivalTerminated(rival);
+          this.markRivalTerminated(other);
           this.pushEvent(
             "Rival collision termination",
             `${rival.name} and ${other.name} collided and both lost radical activity. ${summaryLabel}.`
@@ -610,8 +787,7 @@ class GameSimulation {
           hazard.active &&
           distance(rival, hazard) <= rival.radius + hazard.radius
         ) {
-          rival.alive = false;
-          rival.targetMode = "quenched";
+          this.markRivalTerminated(rival);
           this.pushEvent(
             `${rival.name} quenched`,
             "A rival radical entered an oxygen pocket and dropped from the race."
@@ -686,11 +862,7 @@ class GameSimulation {
       return;
     }
 
-    attacker.alive = false;
-    attacker.targetMode = "quenched";
-    attacker.scatterTimer = 0;
-    attacker.scatterTarget = null;
-    attacker.aiTargetId = null;
+    this.markRivalTerminated(attacker);
 
     if (owner.id === "player") {
       return;
@@ -712,6 +884,79 @@ class GameSimulation {
       x: clamp(targetX, actor.radius + 16, this.config.width - actor.radius - 16),
       y: clamp(targetY, actor.radius + 16, this.config.height - actor.radius - 16)
     };
+  }
+
+  createTerminatorEvadeTarget(actor, terminator) {
+    const awayX = actor.x - terminator.x;
+    const awayY = actor.y - terminator.y;
+    const awayMag = Math.max(1, Math.hypot(awayX, awayY));
+    const normAwayX = awayX / awayMag;
+    const normAwayY = awayY / awayMag;
+    const tangentX = -normAwayY;
+    const tangentY = normAwayX;
+    const centerX = this.config.width * 0.5 - actor.x;
+    const centerY = this.config.height * 0.5 - actor.y;
+    const centerMag = Math.max(1, Math.hypot(centerX, centerY));
+    const normCenterX = centerX / centerMag;
+    const normCenterY = centerY / centerMag;
+
+    const wallMargin = 110;
+    const nearWall =
+      actor.x < wallMargin ||
+      actor.x > this.config.width - wallMargin ||
+      actor.y < wallMargin ||
+      actor.y > this.config.height - wallMargin;
+    const tangentSign =
+      (centerX * tangentX + centerY * tangentY) >= 0 ? 1 : -1;
+    const travel = nearWall ? 170 : 132;
+    const targetX =
+      actor.x +
+      (normAwayX * 0.72 + normCenterX * 0.48 + tangentX * tangentSign * 0.38) * travel;
+    const targetY =
+      actor.y +
+      (normAwayY * 0.72 + normCenterY * 0.48 + tangentY * tangentSign * 0.38) * travel;
+
+    return {
+      x: clamp(targetX, actor.radius + 32, this.config.width - actor.radius - 32),
+      y: clamp(targetY, actor.radius + 32, this.config.height - actor.radius - 32)
+    };
+  }
+
+  markRivalTerminated(rival) {
+    rival.alive = false;
+    rival.targetMode = "quenched";
+    rival.scatterTimer = 0;
+    rival.scatterTarget = null;
+    rival.aiTargetId = null;
+    rival.respawnAt = this.time + this.config.rivalRespawnDelay;
+  }
+
+  updateRivalRespawns() {
+    this.rivals.forEach((rival) => {
+      if (rival.alive || rival.respawnAt === null || this.time < rival.respawnAt) {
+        return;
+      }
+
+      rival.alive = true;
+      rival.score = 0;
+      rival.chainLength = 1;
+      rival.displayLength = 1;
+      rival.streak = 0;
+      rival.lastPickupTime = -999;
+      rival.boostDrainBuffer = 0;
+      rival.x = rival.spawnX;
+      rival.y = rival.spawnY;
+      rival.anchor = { x: rival.spawnX, y: rival.spawnY };
+      rival.velocity = { x: 0, y: 0 };
+      rival.trail = Array.from({ length: 12 }, () => ({ x: rival.x, y: rival.y }));
+      rival.segments = [{ x: rival.x, y: rival.y }];
+      rival.targetMode = "seek";
+      rival.respawnAt = null;
+      this.pushEvent(
+        `${rival.name} reinitiated`,
+        `${rival.name} returned to the arena with a fresh chain and score reset.`
+      );
+    });
   }
 
   terminateRun({ cause, sourceEntityId, summaryLabel, details }) {
@@ -808,9 +1053,153 @@ class GameSimulation {
     );
   }
 
+  spawnTerminator() {
+    const spawn = this.randomEdgeSpawn(this.config.terminatorRadius + 16);
+    const heading = Math.atan2(
+      this.config.height * 0.5 - spawn.y,
+      this.config.width * 0.5 - spawn.x
+    );
+    const terminator = {
+      id: `terminator-${Math.random().toString(16).slice(2)}`,
+      type: "terminator",
+      name: "Termination Species",
+      x: spawn.x,
+      y: spawn.y,
+      radius: this.config.terminatorRadius,
+      speed: this.config.terminatorSpeed + this.phaseIndex() * 8,
+      age: 0,
+      lifetime: randomRange(
+        this.config.terminatorLifetimeMin,
+        this.config.terminatorLifetimeMax
+      ),
+      color: "#ffb347",
+      accent: "#fff2c8",
+      velocity: { x: 0, y: 0 },
+      heading,
+      targetId: null,
+      pulse: Math.random() * Math.PI * 2
+    };
+    this.terminators.push(terminator);
+    this.showBanner("Termination species released", this.config.milestoneMessageDuration);
+    this.pushEvent(
+      "Termination species released",
+      "A short-lived scavenger entered the arena and is hunting the nearest live radical."
+    );
+  }
+
+  reduceActorChain(actor, amount) {
+    const chainLoss = Math.min(amount, Math.max(0, actor.chainLength - 1));
+    if (chainLoss <= 0) {
+      return 0;
+    }
+
+    actor.chainLength -= chainLoss;
+    actor.displayLength = actor.chainLength;
+    actor.streak = 0;
+    this.updateTrail(actor, this.config.chainLag);
+    return chainLoss;
+  }
+
+  resolveTerminatorEscape(terminator) {
+    const escapedUnits = this.reduceActorChain(
+      this.player,
+      Math.max(
+        1,
+        Math.round(
+          this.player.chainLength *
+            randomRange(
+              this.config.terminatorEscapeLossMinRatio,
+              this.config.terminatorEscapeLossMaxRatio
+            )
+        )
+      )
+    );
+    this.showBanner("Narrow escape", this.config.milestoneMessageDuration);
+    this.pushEvent(
+      "Termination species grazed",
+      escapedUnits > 0
+        ? `The hunter clipped your radical, but you escaped after losing ${escapedUnits} repeat units.`
+        : "The hunter nearly trapped your radical, but you slipped away intact."
+    );
+    this.milestoneMessage = `Chain length ${this.player.chainLength}`;
+    const dx = this.player.x - terminator.x;
+    const dy = this.player.y - terminator.y;
+    const mag = Math.max(1, Math.hypot(dx, dy));
+    this.player.x += (dx / mag) * 36;
+    this.player.y += (dy / mag) * 36;
+    this.keepActorInBounds(this.player);
+    this.updateTrail(this.player, this.config.chainLag);
+  }
+
+  resolveRivalTerminatorEscape(rival, terminator) {
+    const escapedUnits = this.reduceActorChain(
+      rival,
+      Math.max(
+        1,
+        Math.round(
+          rival.chainLength *
+            randomRange(
+              this.config.terminatorEscapeLossMinRatio,
+              this.config.terminatorEscapeLossMaxRatio
+            )
+        )
+      )
+    );
+    rival.aiTargetId = null;
+    rival.scatterTimer = randomRange(
+      this.config.rivalScatterTimeMin,
+      this.config.rivalScatterTimeMax
+    );
+    rival.scatterTarget = this.createScatterTarget(rival);
+    const dx = rival.x - terminator.x;
+    const dy = rival.y - terminator.y;
+    const mag = Math.max(1, Math.hypot(dx, dy));
+    rival.x += (dx / mag) * 32;
+    rival.y += (dy / mag) * 32;
+    this.keepActorInBounds(rival);
+    this.updateTrail(rival, this.config.chainLag);
+    this.pushEvent(
+      `${rival.name} escaped`,
+      escapedUnits > 0
+        ? `${rival.name} survived the hunter but lost ${escapedUnits} repeat units.`
+        : `${rival.name} slipped away from the hunter intact.`
+    );
+  }
+
   keepActorInBounds(actor) {
     actor.x = clamp(actor.x, actor.radius + 12, this.config.width - actor.radius - 12);
     actor.y = clamp(actor.y, actor.radius + 12, this.config.height - actor.radius - 12);
+  }
+
+  randomEdgeSpawn(radius) {
+    const side = Math.floor(Math.random() * 4);
+
+    if (side === 0) {
+      return { x: radius, y: randomRange(radius, this.config.height - radius) };
+    }
+    if (side === 1) {
+      return { x: this.config.width - radius, y: randomRange(radius, this.config.height - radius) };
+    }
+    if (side === 2) {
+      return { x: randomRange(radius, this.config.width - radius), y: radius };
+    }
+    return { x: randomRange(radius, this.config.width - radius), y: this.config.height - radius };
+  }
+
+  closestLiveRadical(seeker) {
+    const liveTargets = [this.player, ...this.rivals.filter((rival) => rival.alive)];
+    let nearest = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+
+    liveTargets.forEach((target) => {
+      const gap = distance(seeker, target);
+      if (gap < nearestDistance) {
+        nearestDistance = gap;
+        nearest = target;
+      }
+    });
+
+    return nearest;
   }
 
   closestPickup(actor) {
@@ -893,6 +1282,14 @@ class GameSimulation {
     );
   }
 
+  findThreateningTerminator(actor) {
+    return this.terminators.find(
+      (terminator) =>
+        terminator.targetId === actor.id ||
+        distance(actor, terminator) <= actor.radius + terminator.radius + 140
+    );
+  }
+
   showBanner(message, duration) {
     this.currentBanner = message;
     this.bannerTimer = duration;
@@ -916,7 +1313,7 @@ class GameSimulation {
   }
 
   stabilityPercent() {
-    if (this.runState !== "running") {
+    if (this.runState === "standby") {
       return 100;
     }
     const hazardLoad = this.hazards.reduce(
@@ -925,7 +1322,8 @@ class GameSimulation {
     );
     const rivalPressure = this.rivals.filter((rival) => rival.alive).length * 3;
     const phasePressure = this.phaseIndex() * 7;
-    const raw = 100 - hazardLoad * 14 - rivalPressure - phasePressure;
+    const terminatorPressure = this.terminators.length > 0 ? 16 : 0;
+    const raw = 100 - hazardLoad * 14 - rivalPressure - phasePressure - terminatorPressure;
     return clamp(Math.round(raw), 8, 100);
   }
 
@@ -933,6 +1331,12 @@ class GameSimulation {
     const activeHazards = this.hazards.filter((hazard) => hazard.active).length;
     if (this.runState === "terminated") {
       return this.currentBanner;
+    }
+    if (this.runState === "paused") {
+      return "Reaction paused";
+    }
+    if (this.terminators.length > 0) {
+      return "Termination species tracking nearest radical";
     }
     if (activeHazards >= 2) {
       return "Oxygen density rising";
@@ -985,6 +1389,7 @@ class GameSimulation {
       rivals: this.rivals,
       pickups: this.pickups,
       hazards: this.hazards,
+      terminators: this.terminators,
       facts: this.facts,
       eventLog: this.eventLog,
       currentBanner: this.currentBanner,
@@ -1025,6 +1430,7 @@ class GameRenderer {
     this.drawArena(ctx, state);
     this.drawPickups(ctx, state.pickups, state.time);
     this.drawHazards(ctx, state.hazards, state.time);
+    this.drawTerminators(ctx, state.terminators, state.time);
     this.drawActorChain(ctx, state.player, true);
     state.rivals.forEach((rival) => this.drawActorChain(ctx, rival, false));
     this.drawActor(ctx, state.player, true);
@@ -1121,6 +1527,43 @@ class GameRenderer {
     });
   }
 
+  drawTerminators(ctx, terminators, time) {
+    terminators.forEach((terminator) => {
+      const pulse = 1 + Math.sin(time * 7 + terminator.pulse) * 0.18;
+      ctx.save();
+      ctx.translate(terminator.x, terminator.y);
+      ctx.rotate((terminator.heading ?? 0) + Math.sin(time * 6 + terminator.pulse) * 0.18);
+      ctx.shadowBlur = 22;
+      ctx.shadowColor = "rgba(255, 179, 71, 0.9)";
+      ctx.strokeStyle = "rgba(255, 240, 200, 0.95)";
+      ctx.fillStyle = "rgba(255, 179, 71, 0.92)";
+      ctx.lineWidth = 2.4;
+
+      ctx.beginPath();
+      for (let index = 0; index < 6; index += 1) {
+        const outerAngle = (Math.PI * 2 * index) / 6;
+        const innerAngle = outerAngle + Math.PI / 6;
+        const outerRadius = terminator.radius * 1.1 * pulse;
+        const innerRadius = terminator.radius * 0.48;
+        if (index === 0) {
+          ctx.moveTo(Math.cos(outerAngle) * outerRadius, Math.sin(outerAngle) * outerRadius);
+        } else {
+          ctx.lineTo(Math.cos(outerAngle) * outerRadius, Math.sin(outerAngle) * outerRadius);
+        }
+        ctx.lineTo(Math.cos(innerAngle) * innerRadius, Math.sin(innerAngle) * innerRadius);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#0f1829";
+      ctx.beginPath();
+      ctx.arc(0, 0, terminator.radius * 0.28, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
   drawActorChain(ctx, actor, isPlayer) {
     if (!actor.alive && !isPlayer) {
       return;
@@ -1202,14 +1645,20 @@ class GameRenderer {
     ctx.save();
     ctx.fillStyle = state.runState === "terminated"
       ? "rgba(18, 10, 18, 0.46)"
-      : "rgba(7, 14, 28, 0.38)";
+      : state.runState === "paused"
+        ? "rgba(7, 18, 32, 0.5)"
+        : "rgba(7, 14, 28, 0.38)";
     ctx.fillRect(0, 0, this.config.width, this.config.height);
 
     ctx.fillStyle = "#f4fbff";
     ctx.textAlign = "center";
     ctx.font = "700 42px Georgia";
     ctx.fillText(
-      state.runState === "terminated" ? "Chain terminated" : "Ready for initiation",
+      state.runState === "terminated"
+        ? "Chain terminated"
+        : state.runState === "paused"
+          ? "Reaction paused"
+          : "Ready for initiation",
       this.config.width / 2,
       this.config.height / 2 - 14
     );
@@ -1314,13 +1763,34 @@ class PolymerChainRushApp {
       ArrowLeft: "move_left",
       KeyA: "move_left",
       ArrowRight: "move_right",
-      KeyD: "move_right"
+      KeyD: "move_right",
+      ShiftLeft: "move_boost",
+      ShiftRight: "move_boost"
     };
 
     window.addEventListener("keydown", (event) => {
+      if (event.code === "KeyP") {
+        event.preventDefault();
+        this.simulation.togglePause();
+        this.persist();
+        this.render();
+        return;
+      }
+
+      if (event.code === "Escape") {
+        event.preventDefault();
+        this.simulation.endRunEarly();
+        this.persist();
+        this.render();
+        return;
+      }
+
       if (event.code === "Space") {
         event.preventDefault();
         if (this.simulation.runState === "running") {
+          return;
+        }
+        if (this.simulation.runState === "paused") {
           return;
         }
         if (this.simulation.runState === "terminated") {
@@ -1382,6 +1852,8 @@ class PolymerChainRushApp {
     this.elements.runStateValue.textContent =
       state.runState === "running"
         ? "Running"
+        : state.runState === "paused"
+          ? "Paused"
         : state.runState === "terminated"
           ? "Terminated"
           : "Standby";
@@ -1392,7 +1864,9 @@ class PolymerChainRushApp {
     this.elements.subheadValue.textContent =
       state.runState === "terminated"
         ? state.summaryText
-        : "Capture monomers to extend your chain while oxygen pockets and rival radicals tighten the field.";
+        : state.runState === "paused"
+          ? "Reaction paused. Press P to resume or Esc to end the run."
+        : "Capture monomers to extend your chain while oxygen pockets, rival radicals, and brief termination-species hunts tighten the field.";
     this.elements.leadValue.textContent = state.leader;
     this.elements.warningValue.textContent = state.warning;
     this.elements.milestoneValue.textContent = state.milestoneMessage;

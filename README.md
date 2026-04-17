@@ -18,5 +18,6 @@ Standalone browser prototype for a student-facing polymerization survival game.
 - Visible polymer chain growth tied to monomer collection
 - Three AI ghost rivals with their own chain lengths and scores
 - Oxygen ambush hazards with warning and activation phases
+- Single short-lived termination species that hunts the nearest live radical
 - Polymerization fact unlocks tied to score milestones
 - Local persistence for `highScore` and `bestChain`
