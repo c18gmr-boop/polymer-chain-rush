@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Polymer Chain Rush | Free-Radical Frenzy</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <div class="page-glow" aria-hidden="true"></div>
+    <div class="app-shell">
+      <header class="hero panel">
+        <div class="hero__copy">
+          <p class="eyebrow">BioPol NU arcade prototype</p>
+          <h1>Polymer Chain Rush</h1>
+          <p class="hero__tag">Free-Radical Frenzy</p>
+          <p class="hero__summary">
+            Survive the reaction arena as a rogue initiator radical. Capture monomers,
+            extend your polymer chain, outrun ghost rivals, and avoid oxygen quench events
+            before termination shuts down your run.
+          </p>
+          <div class="hero__chips">
+            <span>Top-down survival</span>
+            <span>Chain-growth scoring</span>
+            <span>AI rival radicals</span>
+            <span>Polymerization facts</span>
+          </div>
+        </div>
+        <div class="hero__actions">
+          <button id="startButton" class="button button--primary" type="button">Initiate Run</button>
+          <button id="restartButton" class="button button--ghost" type="button">Restart Run</button>
+          <p class="hero__controls">
+            Move with <strong>WASD</strong> or <strong>arrow keys</strong>. Press
+            <strong>Space</strong> to start or restart.
+          </p>
+        </div>
+      </header>
+
+      <main class="layout">
+        <aside class="panel rail rail--left">
+          <section class="section-block">
+            <div class="section-row">
+              <p class="section-label">Run status</p>
+              <span id="runStateValue" class="status-pill">Standby</span>
+            </div>
+            <div class="stat-grid">
+              <article class="stat-card">
+                <span>Score</span>
+                <strong id="scoreValue">0</strong>
+              </article>
+              <article class="stat-card">
+                <span>High score</span>
+                <strong id="highScoreValue">0</strong>
+              </article>
+              <article class="stat-card">
+                <span>Chain length</span>
+                <strong id="chainValue">1</strong>
+              </article>
+              <article class="stat-card">
+                <span>Best chain</span>
+                <strong id="bestChainValue">1</strong>
+              </article>
+              <article class="stat-card">
+                <span>Streak</span>
+                <strong id="streakValue">0</strong>
+              </article>
+              <article class="stat-card">
+                <span>Multiplier</span>
+                <strong id="multiplierValue">x1.0</strong>
+              </article>
+              <article class="stat-card">
+                <span>Survival</span>
+                <strong id="timeValue">0.0s</strong>
+              </article>
+              <article class="stat-card">
+                <span>Difficulty</span>
+                <strong id="phaseValue">Phase 1</strong>
+              </article>
+            </div>
+          </section>
+
+          <section class="section-block">
+            <div class="section-row">
+              <p class="section-label">Chain stability</p>
+              <strong id="stabilityValue" class="status-value">100%</strong>
+            </div>
+            <div class="meter">
+              <div id="stabilityBar" class="meter__fill"></div>
+            </div>
+            <p class="helper-copy">
+              Stability drops when oxygen density and rival pressure rise. A termination event ends
+              the run immediately, so use this meter as a risk forecast rather than a health bar.
+            </p>
+          </section>
+
+          <section class="section-block">
+            <p class="section-label">Reaction notes</p>
+            <div id="eventBanner" class="event-banner">Press Initiate Run to trigger initiation.</div>
+            <ul id="eventLog" class="event-list"></ul>
+          </section>
+        </aside>
+
+        <section class="panel stage">
+          <div class="stage__header">
+            <div>
+              <p class="section-label">Arena telemetry</p>
+              <h2 id="headlineValue">Standby for initiation</h2>
+              <p id="subheadValue" class="stage__subhead">
+                Capture monomers to propagate your chain. Rival radicals and oxygen pockets become
+                more aggressive over time.
+              </p>
+            </div>
+            <div class="legend">
+              <span><i class="legend__dot legend__dot--player"></i>You</span>
+              <span><i class="legend__dot legend__dot--rival"></i>Rivals</span>
+              <span><i class="legend__dot legend__dot--pickup"></i>Monomers</span>
+              <span><i class="legend__dot legend__dot--hazard"></i>Oxygen</span>
+            </div>
+          </div>
+
+          <div class="arena-shell">
+            <canvas
+              id="gameCanvas"
+              class="arena-canvas"
+              width="1000"
+              height="620"
+              aria-label="Polymer Chain Rush arena"
+            ></canvas>
+            <div class="hud-overlay hud-overlay--top">
+              <div class="floating-card">
+                <span>Lead</span>
+                <strong id="leadValue">Player</strong>
+              </div>
+              <div class="floating-card">
+                <span>Active warning</span>
+                <strong id="warningValue">Monitor oxygen pockets</strong>
+              </div>
+            </div>
+            <div class="hud-overlay hud-overlay--bottom">
+              <div id="milestoneValue" class="milestone-chip">Initiation window ready</div>
+            </div>
+          </div>
+
+          <section id="summaryPanel" class="summary" hidden>
+            <div>
+              <p class="section-label">Termination report</p>
+              <h3 id="summaryTitle">Run complete</h3>
+              <p id="summaryCopy" class="helper-copy"></p>
+            </div>
+            <div class="summary__stats">
+              <div>
+                <span>Final score</span>
+                <strong id="summaryScore">0</strong>
+              </div>
+              <div>
+                <span>Chain length</span>
+                <strong id="summaryChain">1</strong>
+              </div>
+              <div>
+                <span>Survival time</span>
+                <strong id="summaryTime">0.0s</strong>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <aside class="panel rail rail--right">
+          <section class="section-block">
+            <p class="section-label">Rival standings</p>
+            <ol id="leaderboard" class="leaderboard"></ol>
+          </section>
+
+          <section class="section-block">
+            <p class="section-label">Unlocked polymerization facts</p>
+            <ul id="factList" class="unlock-list"></ul>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <script src="game.js"></script>
+  </body>
+</html>
