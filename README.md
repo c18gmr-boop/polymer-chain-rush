@@ -12,6 +12,7 @@ Standalone browser prototype for a student-facing polymerization survival game.
 2. Click `Initiate Run` or press `Space`.
 3. Move with `WASD` or the arrow keys.
 4. Collect glowing green monomers, avoid red oxygen pockets, and stay clear of rival radical heads.
+5. Press `ESC` to stop game and `p` to pause. 
 
 ## MVP Features
 - Endless top-down chain-survival run
